@@ -1,0 +1,100 @@
+name: Linux Hacker Environment (Optimized)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Start Building...
+    runs-on: ubuntu-latest
+    timeout-minutes: 1440  # 24 hours
+    
+    steps:
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-system-x86 docker.io
+          
+      - name: Create Disk Image
+        run: |
+          # Create disk image
+          dd if=/dev/zero of=linux.img bs=1M count=512
+          mkfs.ext4 linux.img
+          
+          # Extract Alpine Linux
+          mkdir -p /mnt/disk
+          mount -o loop linux.img /mnt/disk
+          wget https://alpinelinux.org/downloads/alpine-standard-3.18.4-x86_64.iso
+          unsquashfs -d /mnt/disk alpine-standard-3.18.4-x86_64.iso
+          
+          # Set up networking
+          echo 'auto eth0' >> /mnt/disk/etc/network/interfaces
+          echo 'iface eth0 inet dhcp' >> /mnt/disk/etc/network/interfaces
+          
+          # Set up SSH
+          chroot /mnt/disk /bin/sh -c "apk add openssh && ssh-keygen -A"
+          
+          # Create user
+          chroot /mnt/disk /bin/sh -c "adduser -D hacker && echo 'hacker:hacker' | chpasswd"
+          
+          # Set up init script
+          cat > /mnt/disk/etc/init.d/hacker << EOF
+          #!/sbin/openrc-run
+          command=/sbin/init
+          EOF
+          chmod +x /mnt/disk/etc/init.d/hacker
+          
+          umount /mnt/disk
+
+      - name: Start VM
+        run: |
+          # Start QEMU VM
+          nohup qemu-system-x86_64 \
+            -drive file=linux.img,format=raw \
+            -net nic,model=e1000 \
+            -net user,hostfwd=tcp::2222-:22 \
+            -daemonize \
+            -serial stdio \
+            -enable-kvm \
+            -cpu host \
+            -smp 2 \
+            -m 512 \
+            -nographic > /dev/null 2>&1 &
+
+      - name: Monitor VM
+        run: |
+          # Monitor and restart if needed
+          while true; do
+            if ! pgrep qemu > /dev/null; then
+              echo "VM crashed, restarting..."
+              nohup qemu-system-x86_64 \
+                -drive file=linux.img,format=raw \
+                -net nic,model=e1000 \
+                -net user,hostfwd=tcp::2222-:22 \
+                -daemonize \
+                -serial stdio \
+                -enable-kvm \
+                -cpu host \
+                -smp 2 \
+                -m 512 \
+                -nographic > /dev/null 2>&1 &
+            fi
+            sleep 300  # Check every 5 minutes
+          done &
+
+      - name: Keep Alive
+        run: |
+          # Keep VM running for 24 hours
+          sleep 86400
+
+      - name: Deliver Access Info
+        if: success()
+        run: |
+          # Get VM IP and credentials
+          VM_IP=$(ip addr show eth0 | grep "inet " | awk '{print $2}' | cut -d/ -f1)
+          CRED_FILE="/tmp/creds.txt"
+          echo "VM IP: $VM_IP" > $CRED_FILE
+          echo "Port: 2222" >> $CRED_FILE
+          echo "Username: hacker" >> $CRED_FILE
+          echo "Password: hacker" >> $CRED_FILE
+          echo "Access credentials available in $CRED_FILE"
